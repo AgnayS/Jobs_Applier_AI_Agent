@@ -2,8 +2,7 @@ name: rust
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [rust-try]
 
 permissions:
   contents: read
