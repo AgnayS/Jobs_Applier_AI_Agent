@@ -1,0 +1,73 @@
+name: try-release
+
+on:
+  push:
+    branches: [rust-try3]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: aihawk-windows-x64.exe, on: windows-2025, target: x86_64-pc-windows-msvc }
+          - { name: aihawk-windows-arm64.exe, on: windows-11-arm, target: aarch64-pc-windows-msvc }
+    env:
+      CARGO_INCREMENTAL: 0
+      # Small, because everyone downloads each version. A panic unwinds, so that a Claude Code that runs is stopped.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      # Nothing to install on Windows: the C runtime is inside.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      BUILT: target/${{ matrix.target }}/release/aihawk${{ startsWith(matrix.on, 'windows') && '.exe' || '' }}
+      NAME: ${{ matrix.name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      - run: cargo test --locked --target ${{ matrix.target }} -p aihawk -p client -p contract -p rules
+      - run: cargo build --locked --release --target ${{ matrix.target }} -p aihawk
+      - run: mkdir out && cp "$BUILT" "out/$NAME"
+      - name: Sign it, once there is a certificate
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEY_FILE: ${{ secrets.APPLE_API_KEY_P8 }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          [ -n "$CERTIFICATE" ] || exit 0
+          password=$(openssl rand -hex 16); keys="$RUNNER_TEMP/aihawk.keychain-db"
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keys"
+          security unlock-keychain -p "$password" "$keys"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keys" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keys" > /dev/null
+          security list-keychains -d user -s "$keys" login.keychain-db
+          codesign --sign "Developer ID Application" --options runtime --timestamp "out/$NAME"
+          printf %s "$KEY_FILE" > "$RUNNER_TEMP/key.p8"
+          ditto -c -k "out/$NAME" "$RUNNER_TEMP/aihawk.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/aihawk.zip" --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER" --wait
+      - name: It starts
+        run: '"out/$NAME" --version'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: out
+          if-no-files-found: error
+
