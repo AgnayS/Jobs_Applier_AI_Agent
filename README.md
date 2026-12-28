@@ -102,3 +102,4 @@ AIHAWK_FAKE=1 cargo xtask dev
 - [How to keep track of job applications](https://trackyourjobsearch.com/how-to-track-job-applications/)
 
 <img alt="Star history of AIHawk" src="https://api.star-history.com/svg?repos=feder-cr/Jobs_Applier_AI_Agent&type=Date" width="100%">
+
